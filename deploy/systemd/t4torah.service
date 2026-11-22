@@ -1,0 +1,45 @@
+# Installed to /etc/systemd/system/t4torah.service by deploy/setup-server.sh.
+# Runs the API and the in-app scheduler (src/services/scheduler).
+[Unit]
+Description=Time4Torah app (API + daily scheduler)
+Wants=network-online.target
+After=network-online.target mariadb.service
+Requires=mariadb.service
+
+[Service]
+Type=simple
+User=t4torah
+Group=t4torah
+WorkingDirectory=/opt/t4torah-app
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node src/server.js
+Restart=always
+RestartSec=10
+TimeoutStopSec=30
+
+# --- Hardening ---
+# Code and system files are read-only to the app; it can only write to its
+# outbox (/var/lib/t4torah), the calendar export folder and a private /tmp.
+UMask=0027
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadWritePaths=/var/lib/t4torah /opt/t4torah-app/calendar/generated
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

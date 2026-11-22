@@ -1,0 +1,16 @@
+# Installed to /etc/systemd/system/t4torah-backup.service. Triggered by
+# t4torah-backup.timer; run by hand with `systemctl start t4torah-backup`.
+[Unit]
+Description=Time4Torah nightly database backup to Cloud Storage
+After=mariadb.service network-online.target
+Wants=network-online.target
+Requires=mariadb.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/t4torah/backup.env
+ExecStart=/bin/bash /opt/t4torah-app/deploy/backup-db.sh
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true

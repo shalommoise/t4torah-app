@@ -1,0 +1,12 @@
+# Nightly at 02:30 London time — clear of the 21:00 and 04:30 scheduler runs.
+# Persistent=true runs a missed backup after the VM was off.
+[Unit]
+Description=Nightly Time4Torah database backup
+
+[Timer]
+OnCalendar=*-*-* 02:30:00 Europe/London
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

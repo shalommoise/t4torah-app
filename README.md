@@ -21,6 +21,7 @@ Task is to automate all Time4 Torah Porgrams
 - Admin Level users (time4torah and jfuture emails only)
 - Admin Upload of new summarry sheets
 - Daily email + WhatsApp send automation: see [docs/SENDING.md](docs/SENDING.md) (email via Mailchimp; WhatsApp not yet)
+- Hosting on a free Google Cloud VM (setup, security, backups): see [docs/DEPLOY.md](docs/DEPLOY.md)
 
 
 ## Daily Mailchimp email

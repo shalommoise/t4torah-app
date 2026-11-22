@@ -1,0 +1,16 @@
+# Installed to /etc/mysql/mariadb.conf.d/99-t4torah.cnf by deploy/setup-server.sh.
+# Tuned for an e2-micro (1 GB RAM) and a small database; reachable from this
+# machine only.
+[mysqld]
+bind-address            = 127.0.0.1
+skip-name-resolve       = ON
+local-infile            = 0
+performance_schema      = OFF
+max_connections         = 30
+innodb_buffer_pool_size = 128M
+innodb_log_buffer_size  = 8M
+key_buffer_size         = 8M
+tmp_table_size          = 16M
+max_heap_table_size     = 16M
+character-set-server    = utf8mb4
+collation-server        = utf8mb4_unicode_ci
