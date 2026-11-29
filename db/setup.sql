@@ -167,3 +167,25 @@ CREATE TABLE summary_sheets (
   FOREIGN KEY (start_mishna) REFERENCES mishnayos_table(mishna_id),
   FOREIGN KEY (end_mishna) REFERENCES mishnayos_table(mishna_id)
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+-- WhatsApp inbox for the Time4Tefilla intake; see db/migrations/004_whatsapp_inbox.sql.
+-- Forwarded audio and text messages wait here until an audio and a title from
+-- the same sender are paired into one shiur.
+CREATE TABLE whatsapp_inbox (
+  whatsapp_inbox_id INT NOT NULL AUTO_INCREMENT,
+  wa_message_id VARCHAR(128) NOT NULL,
+  sender VARCHAR(32) NOT NULL,
+  kind ENUM('audio', 'text') NOT NULL,
+  media_id VARCHAR(128),
+  mime_type VARCHAR(100),
+  body TEXT,
+  received_at_ms BIGINT NOT NULL,
+  status ENUM('pending', 'claimed', 'done', 'failed', 'cancelled') NOT NULL DEFAULT 'pending',
+  claim_id VARCHAR(36),
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (whatsapp_inbox_id),
+  UNIQUE KEY whatsapp_inbox_message (wa_message_id),
+  KEY whatsapp_inbox_pending (sender, status, received_at_ms),
+  KEY whatsapp_inbox_claim (claim_id)
+) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;

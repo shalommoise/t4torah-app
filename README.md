@@ -82,6 +82,10 @@ Replaces the manual Time4Tefilla send (download the WhatsApp audio, convert it, 
 
 `TEFILLA_SEND_MODE` (default `dry-run`) is the most the server allows, so a local copy can't send by accident. Each shiur goes out once per audience: its number (`877`) is recorded in `send_log`, and uploading it again is refused. If a run fails after Castos (say the audio check), upload again: the episode with the same title is reused rather than duplicated. API details: [API_ROUTES.md](API_ROUTES.md#time4tefilla-upload-admin-only).
 
+### From WhatsApp
+
+Instead of the upload page, forward the rabbi's audio and title to the Time4Torah business number. The webhook at `/webhooks/whatsapp` pairs them, runs the same pipeline (mode `WHATSAPP_TEFILLA_MODE`, capped by `TEFILLA_SEND_MODE`) and replies with the outcome. Setup (Meta app, Coexistence, webhook, `WHATSAPP_*` variables, `db/migrations/004_whatsapp_inbox.sql`): [docs/WHATSAPP.md](docs/WHATSAPP.md).
+
 # bonus
 
 - users to create own schedules
