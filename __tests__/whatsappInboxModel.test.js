@@ -6,6 +6,7 @@ const {
   releaseInboxClaim,
   finishInboxClaim,
   cancelPendingInbox,
+  supersedeInboxRows,
 } = require('../src/models/whatsappInboxModel');
 
 jest.mock('../src/config/env', () => ({
@@ -93,5 +94,19 @@ describe('claims', () => {
     query.mockResolvedValue([{ affectedRows: 3 }]);
     await expect(cancelPendingInbox('447700900123')).resolves.toBe(3);
     expect(query.mock.calls[0][0]).toMatch(/SET status = 'cancelled' WHERE sender = \? AND status = 'pending'/);
+  });
+});
+
+describe('supersedeInboxRows', () => {
+  test('cancels only the given rows that are still pending', async () => {
+    query.mockResolvedValue([{ affectedRows: 2 }]);
+    await expect(supersedeInboxRows([4, 5])).resolves.toBe(2);
+    expect(query.mock.calls[0][0]).toMatch(/SET status = 'cancelled' WHERE whatsapp_inbox_id IN \(\?\) AND status = 'pending'/);
+    expect(query.mock.calls[0][1]).toEqual([[4, 5]]);
+  });
+
+  test('does nothing for no rows', async () => {
+    await expect(supersedeInboxRows([])).resolves.toBe(0);
+    expect(query).not.toHaveBeenCalled();
   });
 });

@@ -18,6 +18,9 @@ const { extractMessages } = require('./payload');
 const CANCEL_PATTERN = /^\s*cancel\s*$/i;
 const HELP_PATTERN = /^\s*help\s*$/i;
 const MAX_ERROR_LENGTH = 500;
+// Message types that get no reply: a 👍 on the bot's own reply, and WhatsApp's
+// own system / first-contact notices.
+const SILENT_TYPES = new Set(['reaction', 'system', 'request_welcome']);
 
 const HELP_TEXT = [
   'Time4Tefilla: forward the shiur audio and its title (as a text), in either order, within a few minutes of each other.',
@@ -107,6 +110,8 @@ const findPair = (rows) => {
   return titleRow ? { audio, titleRow, title: titleRow.body.trim() } : null;
 };
 
+const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+
 const loadInboxModel = () => {
   const model = require('../../models/whatsappInboxModel');
   return {
@@ -116,6 +121,7 @@ const loadInboxModel = () => {
     release: model.releaseInboxClaim,
     finish: model.finishInboxClaim,
     cancel: model.cancelPendingInbox,
+    supersede: model.supersedeInboxRows,
   };
 };
 
@@ -153,12 +159,13 @@ const createIntake = ({
     }
   };
 
-  const runShiur = async (sender, pair, claimId) => {
+  const runShiur = async (sender, pair, claimId, superseded) => {
     const { title } = pair;
     let succeeded = false;
     try {
       const tefillaConfig = getTefillaConfig();
-      await reply(sender, `⏳ Got ${quote(title)}. Publishing (${tefillaConfig.mode})…`);
+      const dropped = superseded ? ` (${plural(superseded, 'older pending message')} dropped)` : '';
+      await reply(sender, `⏳ Got ${quote(title)}. Publishing (${tefillaConfig.mode})…${dropped}`);
       const { buffer } = await client.downloadMedia(pair.audio.media_id);
       log(`downloaded ${buffer.length} bytes for ${quote(title)}`);
       const result = await runPipeline({ audio: buffer, title, config: tefillaConfig });
@@ -185,6 +192,19 @@ const createIntake = ({
    * @param {ReturnType<import('./payload').toInboundMessage>} message
    * @returns {Promise<{ action: string }>}
    */
+  /** Cancels superseded rows, logging (not throwing) on failure. */
+  const supersedeQuietly = async (ids) => {
+    if (!ids.length) {
+      return 0;
+    }
+    try {
+      return await inbox.supersede(ids);
+    } catch (error) {
+      logger.error(`[whatsapp] cancelling superseded rows ${ids.join('+')} failed: ${errorMessage(error)}`);
+      return 0;
+    }
+  };
+
   const handleMessage = async (message) => {
     const sender = message.from;
     if (!config.allowedSenders.has(sender)) {
@@ -193,12 +213,16 @@ const createIntake = ({
     }
     if (message.kind === 'text' && CANCEL_PATTERN.test(message.text)) {
       const count = await inbox.cancel(sender);
-      await reply(sender, count ? `🗑️ Cancelled ${count} pending message${count === 1 ? '' : 's'}.` : 'Nothing pending to cancel.');
+      await reply(sender, count ? `🗑️ Cancelled ${plural(count, 'pending message')}.` : 'Nothing pending to cancel.');
       return { action: 'cancelled', count };
     }
     if (message.kind === 'text' && HELP_PATTERN.test(message.text)) {
       await reply(sender, HELP_TEXT);
       return { action: 'help' };
+    }
+    if (message.kind === 'other' && SILENT_TYPES.has(message.type)) {
+      log(`ignored a ${message.type} message from ${sender}`);
+      return { action: 'ignored' };
     }
     if (message.kind === 'other') {
       await reply(sender, `That ${message.type} message isn't used. ${HELP_TEXT}`);
@@ -232,7 +256,12 @@ const createIntake = ({
       log(`pair ${ids.join('+')} is already being handled; skipping`);
       return { action: 'raced' };
     }
-    return runShiur(sender, pair, claimId);
+    // The other pending rows in the window (an earlier title, an audio sent
+    // twice) lose to this pair. Left pending, they would pair with the next
+    // audio or title and publish it under the wrong title.
+    const others = rows.map((row) => row.whatsapp_inbox_id).filter((id) => !ids.includes(id));
+    const superseded = await supersedeQuietly(others);
+    return runShiur(sender, pair, claimId, superseded);
   };
 
   /**

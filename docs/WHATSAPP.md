@@ -21,6 +21,13 @@ MP3 conversion → Castos episode → Mailchimp campaign, the same as the
 
 Commands (a text on its own): `CANCEL` forgets a pending audio/title; `HELP`.
 
+If several titles (or audios) are pending, the newest wins and the older ones
+are dropped when the shiur starts; the `⏳` reply says how many. So a corrected
+title is fine, and a stale one can't attach itself to the next shiur's audio.
+
+Reactions (e.g. a 👍 on a reply) and WhatsApp system notices are ignored
+without a reply; other unsupported messages (images, stickers…) get the help text.
+
 Only numbers in `WHATSAPP_ALLOWED_SENDERS` are acted on or replied to.
 Anything else is logged and ignored.
 
@@ -34,7 +41,7 @@ POST /webhooks/whatsapp
   → check X-Hub-Signature-256 (raw body, WHATSAPP_APP_SECRET) → 200 at once
   → background: allowed sender? → whatsapp_inbox (unique per message ID)
   → newest pending audio + newest title from that sender within the window
-  → claim both rows → download the audio (Graph API) → runTefillaPipeline
+  → claim both rows; cancel the sender's other pending rows → download the audio (Graph API) → runTefillaPipeline
   → reply with the outcome → rows marked done / failed
 ```
 

@@ -115,6 +115,23 @@ const cancelPendingInbox = async (sender) => {
   return result.affectedRows;
 };
 
+/**
+ * Cancels rows that a claimed pair superseded (an older title or audio from the
+ * same sender), so they can't pair with the next shiur's audio or title.
+ *
+ * @param {number[]} ids
+ * @returns {Promise<number>} How many were cancelled.
+ */
+const supersedeInboxRows = async (ids) => {
+  if (!ids.length) {
+    return 0;
+  }
+  const [result] = await query(`UPDATE whatsapp_inbox SET status = 'cancelled' WHERE whatsapp_inbox_id IN (?) AND status = 'pending'`, [
+    ids,
+  ]);
+  return result.affectedRows;
+};
+
 module.exports = {
   insertInboxMessage,
   selectPendingInbox,
@@ -122,4 +139,5 @@ module.exports = {
   releaseInboxClaim,
   finishInboxClaim,
   cancelPendingInbox,
+  supersedeInboxRows,
 };

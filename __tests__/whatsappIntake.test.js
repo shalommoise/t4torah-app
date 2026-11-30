@@ -54,6 +54,11 @@ const createFakeInbox = () => {
       pending.forEach((r) => Object.assign(r, { status: 'cancelled' }));
       return pending.length;
     }),
+    supersede: jest.fn(async (ids) => {
+      const pending = rows.filter((r) => ids.includes(r.whatsapp_inbox_id) && r.status === 'pending');
+      pending.forEach((r) => Object.assign(r, { status: 'cancelled' }));
+      return pending.length;
+    }),
   };
 };
 
@@ -150,6 +155,54 @@ describe('pairing', () => {
     expect(runPipeline).toHaveBeenCalledTimes(1);
   });
 
+  test('an older pending title is dropped, so it cannot pair with the next audio', async () => {
+    const { intake, inbox, client, runPipeline } = setup();
+    const corrected = '877. Which Good Years Do We Refer To?';
+
+    await intake.handleMessage(text('t1', TITLE));
+    await intake.handleMessage(text('t2', corrected));
+    await intake.handleMessage(audio('a1'));
+
+    expect(runPipeline).toHaveBeenCalledTimes(1);
+    expect(runPipeline).toHaveBeenCalledWith(expect.objectContaining({ title: corrected }));
+    expect(inbox.supersede).toHaveBeenCalledWith([1]);
+    expect(inbox.rows.map((r) => r.status)).toEqual(['cancelled', 'done', 'done']);
+    expect(replies(client)).toContain(`⏳ Got "${corrected}". Publishing (test)… (1 older pending message dropped)`);
+
+    // The next shiur's audio waits for its own title.
+    await expect(intake.handleMessage(audio('a2'))).resolves.toEqual({ action: 'waiting', kind: 'audio' });
+    expect(runPipeline).toHaveBeenCalledTimes(1);
+  });
+
+  test('a captioned audio drops the pending audio and title it replaces', async () => {
+    const { intake, inbox, client } = setup();
+
+    await intake.handleMessage(audio('a1'));
+    await intake.handleMessage(audio('a2', { text: '878. Captioned' }));
+
+    expect(inbox.rows.map((r) => r.status)).toEqual(['cancelled', 'done']);
+    expect(replies(client)).toContain('⏳ Got "878. Captioned". Publishing (test)… (1 older pending message dropped)');
+  });
+
+  test('a failure to drop older rows is logged and the shiur still runs', async () => {
+    const { intake, inbox, runPipeline, logger } = setup();
+    inbox.supersede.mockRejectedValueOnce(new Error('db hiccup'));
+
+    await intake.handleMessage(text('t1', 'old title'));
+    await intake.handleMessage(text('t2', TITLE));
+    await expect(intake.handleMessage(audio('a1'))).resolves.toEqual(expect.objectContaining({ action: 'published' }));
+
+    expect(runPipeline).toHaveBeenCalledWith(expect.objectContaining({ title: TITLE }));
+    expect(logger.error).toHaveBeenCalledWith(expect.stringMatching(/cancelling superseded rows 1 failed: db hiccup/));
+  });
+
+  test('a pair with nothing else pending drops nothing', async () => {
+    const { intake, inbox } = setup();
+    await intake.handleMessage(audio('a1'));
+    await intake.handleMessage(text('t1', TITLE));
+    expect(inbox.supersede).not.toHaveBeenCalled();
+  });
+
   test('a pair another delivery already claimed is skipped', async () => {
     const { intake, inbox, runPipeline } = setup();
     await intake.handleMessage(audio('a1'));
@@ -202,6 +255,15 @@ describe('senders and commands', () => {
     });
     expect(replies(client)[0]).toMatch(/^That image message isn't used\./);
     await expect(intake.handleMessage(text('e1', '   '))).resolves.toEqual({ action: 'empty' });
+    expect(inbox.insert).not.toHaveBeenCalled();
+  });
+
+  test.each(['reaction', 'system', 'request_welcome'])('a %s message is ignored without a reply', async (type) => {
+    const { intake, inbox, client } = setup();
+    await expect(intake.handleMessage({ id: 'r1', from: SHALOM, kind: 'other', type, text: '' })).resolves.toEqual({
+      action: 'ignored',
+    });
+    expect(client.sendText).not.toHaveBeenCalled();
     expect(inbox.insert).not.toHaveBeenCalled();
   });
 });
