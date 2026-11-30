@@ -142,3 +142,12 @@ There are no daily-send routes on the API server. Previews and the send log are 
 - `npm run sends:log -- --date=2026-09-28`
 
 See [docs/SENDING.md](docs/SENDING.md#previewing).
+
+## WhatsApp webhook
+
+Mounted at `/webhooks/whatsapp` (not under `/api/v1`), for Meta's WhatsApp Cloud API. See [docs/WHATSAPP.md](docs/WHATSAPP.md).
+
+- `GET /webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=…&hub.challenge=…`
+  - Meta's verification: returns the challenge as text when the token matches `WHATSAPP_VERIFY_TOKEN`; 403 otherwise, 503 when unset.
+- `POST /webhooks/whatsapp`
+  - Meta's events. Requires a valid `X-Hub-Signature-256` (HMAC of the raw body with `WHATSAPP_APP_SECRET`): 401 otherwise, 400 for non-JSON, 503 when unset. Answers 200 at once and processes in the background.
