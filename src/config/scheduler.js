@@ -9,6 +9,8 @@ const DEFAULTS = {
   SCHEDULER_ENABLED: 'false',
   SCHEDULER_EVENING_TIME: '21:00',
   SCHEDULER_MORNING_TIME: '04:30',
+  // How often the catch-up checks that the due email went out; 0 turns it off.
+  SCHEDULER_CATCHUP_MINUTES: '10',
   SCHEDULER_CASTOS: 'true',
   SCHEDULER_CASTOS_DAYS: '7',
   // Like `castos:publish`, the test show unless the live show is asked for.
@@ -19,6 +21,7 @@ const DEFAULTS = {
 const CASTOS_PODCASTS = ['test', 'live'];
 const TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const MAX_CASTOS_DAYS = 30;
+const MAX_CATCHUP_MINUTES = 59;
 
 const isBlank = (value) => value === undefined || value === null || String(value).trim() === '';
 
@@ -45,6 +48,14 @@ const timeToCron = (time) => {
 };
 
 /**
+ * Every `minutes` minutes → a cron expression (a step on the minute field, e.g. every 10).
+ *
+ * @param {number} minutes 1–59
+ * @returns {string}
+ */
+const minutesToCron = (minutes) => `*/${minutes} * * * *`;
+
+/**
  * Reads and validates the scheduler settings. Throws one error listing every
  * problem, so a typo fails loudly at startup.
  *
@@ -53,6 +64,7 @@ const timeToCron = (time) => {
  *   enabled: boolean,
  *   eveningTime: string,
  *   morningTime: string,
+ *   catchUpMinutes: number,
  *   castos: boolean,
  *   castosDays: number,
  *   castosPodcast: 'test'|'live',
@@ -81,6 +93,14 @@ const getSchedulerConfig = (env = process.env) => {
   const eveningTime = readTime('SCHEDULER_EVENING_TIME');
   const morningTime = readTime('SCHEDULER_MORNING_TIME');
 
+  const catchUpValue = readValue(env, 'SCHEDULER_CATCHUP_MINUTES');
+  const catchUpMinutes = Number(catchUpValue);
+  if (!/^\d+$/.test(catchUpValue) || catchUpMinutes > MAX_CATCHUP_MINUTES) {
+    problems.push(
+      `SCHEDULER_CATCHUP_MINUTES must be a whole number from 0 (off) to ${MAX_CATCHUP_MINUTES} (got "${catchUpValue}")`
+    );
+  }
+
   const daysValue = readValue(env, 'SCHEDULER_CASTOS_DAYS');
   const castosDays = Number(daysValue);
   if (!/^\d+$/.test(daysValue) || castosDays < 1 || castosDays > MAX_CASTOS_DAYS) {
@@ -100,7 +120,7 @@ const getSchedulerConfig = (env = process.env) => {
   if (problems.length) {
     throw new Error(`Invalid scheduler config: ${problems.join('; ')}`);
   }
-  return { enabled, eveningTime, morningTime, castos, castosDays, castosPodcast, timeZone };
+  return { enabled, eveningTime, morningTime, catchUpMinutes, castos, castosDays, castosPodcast, timeZone };
 };
 
-module.exports = { DEFAULTS, MAX_CASTOS_DAYS, getSchedulerConfig, timeToCron };
+module.exports = { DEFAULTS, MAX_CASTOS_DAYS, MAX_CATCHUP_MINUTES, getSchedulerConfig, timeToCron, minutesToCron };

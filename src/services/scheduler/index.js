@@ -1,11 +1,18 @@
-const { getSchedulerConfig, timeToCron } = require('../../config/scheduler');
+const { getSchedulerConfig, timeToCron, minutesToCron } = require('../../config/scheduler');
+
+const CATCH_UP = 'catchUp';
 
 const errorMessage = (error) => (error && error.message) || String(error);
 
 /**
  * Starts the in-app scheduler: the evening and morning runs from ./tasks.js,
  * on node-cron in SEND_TIMEZONE (Europe/London by default), so clock changes
- * don't move them.
+ * don't move them, plus the catch-up every SCHEDULER_CATCHUP_MINUTES.
+ *
+ * Why the catch-up: node-cron's timers don't count time the machine is
+ * asleep, and it drops a run that fires more than a second late. After a
+ * suspend across 21:00 both daily runs fire hours late and are dropped. The
+ * catch-up's short interval means it runs again within minutes of waking.
  *
  * Safeguards:
  * - off unless SCHEDULER_ENABLED=true; SEND_MODE still decides live vs dry-run;
@@ -14,7 +21,9 @@ const errorMessage = (error) => (error && error.message) || String(error);
  *   the API keeps serving;
  * - every run uses the write DB pool (runWithDatabaseRole), leaving the API on
  *   the read-only pool, and never closes a pool;
- * - one run at a time: a run that starts while another is going is skipped;
+ * - one run at a time: a run that starts while another is going is skipped,
+ *   except that the evening/morning run waits for a catch-up to finish;
+ * - a catch-up with nothing to do logs nothing;
  * - every error is caught and logged; nothing reaches the process.
  *
  * Only one copy of the app should have SCHEDULER_ENABLED=true.
@@ -25,7 +34,7 @@ const errorMessage = (error) => (error && error.message) || String(error);
  * @param {{ schedule: Function }} [options.cron] node-cron, for tests
  * @param {Function} [options.buildTasks] ./tasks buildScheduledTasks, for tests
  * @param {Function} [options.runWithRole] config/env runWithDatabaseRole, for tests
- * @returns {{ stop: () => void, runNow: (name: 'evening'|'morning') => Promise<object|null> } | null}
+ * @returns {{ stop: () => void, runNow: (name: 'evening'|'morning'|'catchUp') => Promise<object|null> } | null}
  */
 const startScheduler = ({ env = process.env, logger = console, cron, buildTasks, runWithRole } = {}) => {
   let config;
@@ -47,17 +56,20 @@ const startScheduler = ({ env = process.env, logger = console, cron, buildTasks,
     return null;
   }
 
+  // One run at a time. `running` is { name, promise } while a run is going.
   let running = null;
-  const run = async (name) => {
-    if (running) {
-      logger.error(`[scheduler] ${name} run skipped: the ${running} run is still going`);
-      return null;
-    }
-    running = name;
+
+  const execute = async (name) => {
+    const quiet = name === CATCH_UP;
     const started = Date.now();
-    logger.log(`[scheduler] ${name} run started`);
+    if (!quiet) {
+      logger.log(`[scheduler] ${name} run started`);
+    }
     try {
       const result = await runWithRole('write', () => tasks[name]());
+      if (quiet && result.ok && !result.date) {
+        return result; // nothing was due: no log every few minutes
+      }
       const seconds = ((Date.now() - started) / 1000).toFixed(1);
       if (result.ok) {
         logger.log(`[scheduler] ${name} run finished ok (${seconds}s)`);
@@ -70,8 +82,30 @@ const startScheduler = ({ env = process.env, logger = console, cron, buildTasks,
     } catch (error) {
       logger.error(`[scheduler] ${name} run FAILED: ${errorMessage(error)}`);
       return { ok: false, failures: [errorMessage(error)] };
+    }
+  };
+
+  const run = async (name) => {
+    // A catch-up is short: the evening or morning run waits for it instead of
+    // being skipped, since they can fall on the same minute.
+    while (name !== CATCH_UP && running && running.name === CATCH_UP) {
+      await running.promise;
+    }
+    if (running) {
+      // A skipped catch-up is harmless: the next one checks again.
+      if (name !== CATCH_UP) {
+        logger.error(`[scheduler] ${name} run skipped: the ${running.name} run is still going`);
+      }
+      return null;
+    }
+    const current = { name, promise: execute(name) };
+    running = current;
+    try {
+      return await current.promise;
     } finally {
-      running = null;
+      if (running === current) {
+        running = null;
+      }
     }
   };
 
@@ -80,8 +114,14 @@ const startScheduler = ({ env = process.env, logger = console, cron, buildTasks,
     cron.schedule(timeToCron(config.eveningTime), () => run('evening'), { ...options, name: 't4t-evening' }),
     cron.schedule(timeToCron(config.morningTime), () => run('morning'), { ...options, name: 't4t-morning' }),
   ];
+  if (config.catchUpMinutes > 0) {
+    jobs.push(
+      cron.schedule(minutesToCron(config.catchUpMinutes), () => run(CATCH_UP), { ...options, name: 't4t-catch-up' })
+    );
+  }
   logger.log(
     `[scheduler] on: evening run ${config.eveningTime}, morning run ${config.morningTime} (${config.timeZone})` +
+      `${config.catchUpMinutes > 0 ? `, catch-up every ${config.catchUpMinutes} min` : ', catch-up off'}` +
       `${config.castos ? `, Castos ${config.castosPodcast} show ${config.castosDays} day(s) ahead` : ', Castos off'}`
   );
 
