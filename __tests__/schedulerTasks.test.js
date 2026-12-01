@@ -12,10 +12,11 @@ const makeDeps = (overrides = {}) => ({
   sendConfig: { channels: ['email'], programs: ['time4mishna'], outboxDir: 'outbox' },
   mailchimp: { audienceId: 'a' },
   emailConfig: EMAIL_CONFIG,
-  schedulerConfig: { castos: true, castosDays: 3 },
+  schedulerConfig: { castos: true, castosDays: 3, eveningTime: '21:00', timeZone: 'Europe/London' },
   castos: CASTOS,
   podcastId: '2',
   runDailySend: jest.fn(async ({ date }) => okReport(date)),
+  findSendLog: jest.fn(async () => [{ status: 'sent', attempts: 1 }]),
   formatSendReport: jest.fn((report) => [`email ${report.date} ${report.status}`]),
   getDailyContent: jest.fn(async (date) => ({ date: { gregorian_date: date } })),
   publishDailyEpisode: jest.fn(async () => ({ status: 'exists', title: 't', episodeId: 9 })),
@@ -95,6 +96,118 @@ describe('createScheduledTasks', () => {
   });
 });
 
+describe('catchUp', () => {
+  // 06:05 on Mon 30 Nov 2026: when the 21:00 Sunday timer fired after the laptop slept.
+  const MONDAY_MORNING = new Date('2026-11-30T06:05:00Z');
+  const noRow = () => jest.fn(async () => []);
+
+  test('sends the email that never went out (the missed Monday)', async () => {
+    const deps = makeDeps({ now: () => MONDAY_MORNING, findSendLog: noRow() });
+    const result = await createScheduledTasks(deps).catchUp();
+
+    expect(result).toEqual({ ok: true, failures: [], date: '2026-11-30' });
+    expect(deps.findSendLog).toHaveBeenCalledWith({
+      date: '2026-11-30',
+      program: 'time4mishna',
+      channel: 'email',
+      mode: 'live',
+      audience: 'a',
+    });
+    expect(deps.runDailySend).toHaveBeenCalledTimes(1);
+    expect(deps.runDailySend).toHaveBeenCalledWith(
+      expect.objectContaining({ date: '2026-11-30', dryRun: false, mailchimp: { audienceId: 'a' } })
+    );
+    expect(deps.publishDailyEpisode).not.toHaveBeenCalled();
+    expect(deps.logger.log).toHaveBeenCalledWith('[scheduler] [live] catch-up: email 2026-11-30 has not gone out; sending it now');
+  });
+
+  test('after the evening run time it is tomorrow\'s email that is due', async () => {
+    const deps = makeDeps({ now: () => new Date('2026-11-29T21:06:00Z'), findSendLog: noRow() });
+    await createScheduledTasks(deps).catchUp();
+    expect(deps.runDailySend.mock.calls[0][0].date).toBe('2026-11-30');
+  });
+
+  test('does nothing when send_log says it was sent', async () => {
+    const deps = makeDeps({ now: () => MONDAY_MORNING });
+    const result = await createScheduledTasks(deps).catchUp();
+
+    expect(result).toEqual({ ok: true, failures: [], date: null });
+    expect(deps.runDailySend).not.toHaveBeenCalled();
+    expect(deps.logger.log).not.toHaveBeenCalled();
+  });
+
+  test('leaves a claimed row alone: it is in progress or may have gone out', async () => {
+    const deps = makeDeps({ now: () => MONDAY_MORNING, findSendLog: jest.fn(async () => [{ status: 'claimed', attempts: 1 }]) });
+    await expect(createScheduledTasks(deps).catchUp()).resolves.toMatchObject({ date: null });
+    expect(deps.runDailySend).not.toHaveBeenCalled();
+  });
+
+  test('retries a failed send until send_log counts 3 attempts', async () => {
+    const failedRow = (attempts) => jest.fn(async () => [{ status: 'failed', attempts }]);
+
+    const retry = makeDeps({ now: () => MONDAY_MORNING, findSendLog: failedRow(2) });
+    await createScheduledTasks(retry).catchUp();
+    expect(retry.runDailySend).toHaveBeenCalledTimes(1);
+
+    const giveUp = makeDeps({ now: () => MONDAY_MORNING, findSendLog: failedRow(3) });
+    await createScheduledTasks(giveUp).catchUp();
+    expect(giveUp.runDailySend).not.toHaveBeenCalled();
+  });
+
+  test('sends when any one program or channel has no row', async () => {
+    const deps = makeDeps({
+      now: () => MONDAY_MORNING,
+      sendConfig: { channels: ['email'], programs: ['time4mishna', 'time4nach'], outboxDir: 'outbox' },
+      findSendLog: jest.fn(async ({ program }) => (program === 'time4mishna' ? [{ status: 'sent', attempts: 1 }] : [])),
+    });
+    await createScheduledTasks(deps).catchUp();
+
+    expect(deps.findSendLog.mock.calls.map(([key]) => key.program)).toEqual(['time4mishna', 'time4nach']);
+    expect(deps.runDailySend).toHaveBeenCalledTimes(1);
+  });
+
+  test('a dry run without Mailchimp config checks the dry-run rows with no audience', async () => {
+    const deps = makeDeps({ live: false, mailchimp: undefined, now: () => MONDAY_MORNING, findSendLog: noRow() });
+    await createScheduledTasks(deps).catchUp();
+    expect(deps.findSendLog).toHaveBeenCalledWith(expect.objectContaining({ mode: 'dry-run', audience: '' }));
+    expect(deps.runDailySend.mock.calls[0][0].dryRun).toBe(true);
+  });
+
+  test('a failed send is reported and tried again next time', async () => {
+    const deps = makeDeps({
+      now: () => MONDAY_MORNING,
+      findSendLog: noRow(),
+      runDailySend: jest.fn(async ({ date }) => ({ date, status: 'failed', ok: false, results: [] })),
+    });
+    const tasks = createScheduledTasks(deps);
+
+    await expect(tasks.catchUp()).resolves.toEqual({
+      ok: false,
+      failures: ['catch-up email 2026-11-30: status failed'],
+      date: '2026-11-30',
+    });
+    await tasks.catchUp();
+    expect(deps.runDailySend).toHaveBeenCalledTimes(2);
+  });
+
+  test.each([
+    ['skipped', true, 'No send on Shabbos or Yom Tov'],
+    ['no-date', false, '2026-11-30 is not in dates_table'],
+  ])('stops checking a date whose send is %s', async (status, ok, reason) => {
+    const deps = makeDeps({
+      now: () => MONDAY_MORNING,
+      findSendLog: noRow(),
+      runDailySend: jest.fn(async ({ date }) => ({ date, status, ok, reason, results: [] })),
+    });
+    const tasks = createScheduledTasks(deps);
+
+    await tasks.catchUp();
+    await expect(tasks.catchUp()).resolves.toEqual({ ok: true, failures: [], date: null });
+    expect(deps.findSendLog).toHaveBeenCalledTimes(1);
+    expect(deps.runDailySend).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('buildScheduledTasks', () => {
   const LIVE_ENV = {
     SEND_MODE: 'live',
@@ -123,7 +236,11 @@ describe('buildScheduledTasks', () => {
       { ...schedulerConfig, castosPodcast: 'test' },
       logger
     );
-    expect(tasks).toEqual({ evening: expect.any(Function), morning: expect.any(Function) });
+    expect(tasks).toEqual({
+      evening: expect.any(Function),
+      morning: expect.any(Function),
+      catchUp: expect.any(Function),
+    });
   });
 
   test('the live Castos show needs CASTOS_LIVE_PODCAST_ID', () => {

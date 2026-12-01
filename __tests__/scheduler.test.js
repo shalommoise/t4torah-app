@@ -68,16 +68,104 @@ describe('startScheduler', () => {
     jest.dontMock('node-cron');
   });
 
-  test('schedules the evening and morning runs in Europe/London', () => {
+  test('schedules the evening and morning runs and the catch-up in Europe/London', () => {
     const cron = fakeCron();
-    const tasks = { evening: jest.fn(), morning: jest.fn() };
+    const tasks = { evening: jest.fn(), morning: jest.fn(), catchUp: jest.fn() };
 
     startScheduler({ env: ENABLED, cron, buildTasks: () => tasks, logger: logger(), runWithRole });
 
     expect(cron.jobs.map(({ expression, options }) => [expression, options.timezone])).toEqual([
       ['0 21 * * *', 'Europe/London'],
       ['30 4 * * *', 'Europe/London'],
+      ['*/10 * * * *', 'Europe/London'],
     ]);
+  });
+
+  test('SCHEDULER_CATCHUP_MINUTES=0 turns the catch-up off', () => {
+    const cron = fakeCron();
+    const log = logger();
+    startScheduler({
+      env: { ...ENABLED, SCHEDULER_CATCHUP_MINUTES: '0' },
+      cron,
+      buildTasks: () => ({ evening: jest.fn(), morning: jest.fn(), catchUp: jest.fn() }),
+      logger: log,
+      runWithRole,
+    });
+
+    expect(cron.jobs.map(({ expression }) => expression)).toEqual(['0 21 * * *', '30 4 * * *']);
+    expect(log.log).toHaveBeenCalledWith(expect.stringContaining('catch-up off'));
+  });
+
+  test('a catch-up with nothing to do logs nothing', async () => {
+    const cron = fakeCron();
+    const log = logger();
+    const tasks = { evening: jest.fn(), morning: jest.fn(), catchUp: jest.fn(async () => ({ ok: true, failures: [], date: null })) };
+    startScheduler({ env: ENABLED, cron, buildTasks: () => tasks, logger: log, runWithRole });
+    log.log.mockClear();
+
+    await cron.jobs[2].fn();
+
+    expect(tasks.catchUp).toHaveBeenCalledTimes(1);
+    expect(runWithRole).toHaveBeenCalledWith('write', expect.any(Function));
+    expect(log.log).not.toHaveBeenCalled();
+    expect(log.error).not.toHaveBeenCalled();
+  });
+
+  test('a catch-up that sent something logs the outcome', async () => {
+    const cron = fakeCron();
+    const log = logger();
+    const tasks = {
+      evening: jest.fn(),
+      morning: jest.fn(),
+      catchUp: jest.fn(async () => ({ ok: true, failures: [], date: '2026-11-30' })),
+    };
+    startScheduler({ env: ENABLED, cron, buildTasks: () => tasks, logger: log, runWithRole });
+
+    await cron.jobs[2].fn();
+    expect(log.log).toHaveBeenCalledWith(expect.stringMatching(/^\[scheduler\] catchUp run finished ok/));
+  });
+
+  test('the evening run waits for a catch-up instead of being skipped', async () => {
+    const cron = fakeCron();
+    const log = logger();
+    let finishCatchUp;
+    const tasks = {
+      evening: jest.fn(async () => ({ ok: true, failures: [] })),
+      morning: jest.fn(),
+      catchUp: jest.fn(() => new Promise((resolve) => (finishCatchUp = resolve))),
+    };
+    const scheduler = startScheduler({ env: ENABLED, cron, buildTasks: () => tasks, logger: log, runWithRole });
+
+    const catchUp = scheduler.runNow('catchUp');
+    const evening = scheduler.runNow('evening');
+    await Promise.resolve();
+    expect(tasks.evening).not.toHaveBeenCalled();
+
+    finishCatchUp({ ok: true, failures: [], date: null });
+    await catchUp;
+    await expect(evening).resolves.toEqual({ ok: true, failures: [] });
+    expect(tasks.evening).toHaveBeenCalledTimes(1);
+    expect(log.error).not.toHaveBeenCalled();
+  });
+
+  test('a catch-up while the evening run is going is skipped quietly', async () => {
+    const cron = fakeCron();
+    const log = logger();
+    let finishEvening;
+    const tasks = {
+      evening: jest.fn(() => new Promise((resolve) => (finishEvening = resolve))),
+      morning: jest.fn(),
+      catchUp: jest.fn(),
+    };
+    const scheduler = startScheduler({ env: ENABLED, cron, buildTasks: () => tasks, logger: log, runWithRole });
+
+    const evening = scheduler.runNow('evening');
+    await expect(scheduler.runNow('catchUp')).resolves.toBeNull();
+    expect(tasks.catchUp).not.toHaveBeenCalled();
+    expect(log.error).not.toHaveBeenCalled();
+
+    finishEvening({ ok: true, failures: [] });
+    await evening;
   });
 
   test('runs each task with the write DB role and logs the outcome', async () => {
@@ -131,7 +219,7 @@ describe('startScheduler', () => {
     expect(tasks.morning).toHaveBeenCalledTimes(1);
   });
 
-  test('stop() stops both jobs', () => {
+  test('stop() stops every job', () => {
     const cron = fakeCron();
     const scheduler = startScheduler({
       env: ENABLED,

@@ -1,9 +1,14 @@
 const { londonToday, addDays } = require('../../utils/londonDate');
+const { catchUpDate, needsCatchUp } = require('./catchUp');
 
 const errorMessage = (error) => (error && error.message) || String(error);
 
+// runDailySend statuses that won't change by trying again: the catch-up
+// remembers the date and stops checking it.
+const SETTLED_STATUSES = ['skipped', 'no-date', 'invalid-calendar-row'];
+
 /**
- * The two scheduled runs, built from already-validated config. Each step
+ * The scheduled runs, built from already-validated config. Each step
  * catches its own errors, so one failure never stops the rest of the run or
  * escapes into the server. Neither run closes the DB pool: the API server
  * shares it.
@@ -13,17 +18,22 @@ const errorMessage = (error) => (error && error.message) || String(error);
  * - morning: email and Castos for today, as a catch-up for anything the
  *   evening run missed. Both skip what's already done (send_log / existing
  *   episode title), so a good evening run makes this a no-op.
+ * - catchUp (every few minutes): email only, for the date that should already
+ *   be out (see ./catchUp.js), when send_log has no row for it or a failed
+ *   one with retries left. Covers runs that never fired, e.g. the machine was
+ *   asleep at both run times. Returns `date: null` when there was nothing to do.
  *
  * @param {object} deps
  * @param {boolean} deps.live
  * @param {{ channels: string[], programs: string[], outboxDir: string }} deps.sendConfig
  * @param {object} [deps.mailchimp] getMailchimpConfig() output
  * @param {object} deps.emailConfig getEmailConfig() output
- * @param {{ castos: boolean, castosDays: number }} deps.schedulerConfig
+ * @param {{ castos: boolean, castosDays: number, eveningTime?: string, timeZone?: string }} deps.schedulerConfig
  * @param {object|null} deps.castos getCastosConfig() output (null when Castos is off)
  * @param {string|null} deps.podcastId
  * @param {'test'|'live'} [deps.podcast] Which show podcastId is, for the logs.
  * @param {Function} deps.runDailySend
+ * @param {Function} [deps.findSendLog] sendLogModel selectSendLog; needed by catchUp
  * @param {Function} deps.formatSendReport jobs/dailySend formatReport
  * @param {Function} deps.getDailyContent
  * @param {Function} deps.publishDailyEpisode
@@ -31,7 +41,11 @@ const errorMessage = (error) => (error && error.message) || String(error);
  * @param {Function} deps.formatCastosResult jobs/publishCastosEpisode formatResult
  * @param {{ log: Function, error: Function }} deps.logger
  * @param {() => Date} [deps.now]
- * @returns {{ evening: () => Promise<RunResult>, morning: () => Promise<RunResult> }}
+ * @returns {{
+ *   evening: () => Promise<RunResult>,
+ *   morning: () => Promise<RunResult>,
+ *   catchUp: () => Promise<RunResult & { date: string|null }>,
+ * }}
  *
  * @typedef {{ ok: boolean, failures: string[] }} RunResult
  */
@@ -41,7 +55,7 @@ const createScheduledTasks = (deps) => {
   const now = deps.now || (() => new Date());
   const mode = live ? 'live' : 'dry-run';
 
-  const sendEmail = async (date) => {
+  const runEmail = async (date) => {
     const report = await deps.runDailySend({
       date,
       dryRun: !live,
@@ -53,10 +67,16 @@ const createScheduledTasks = (deps) => {
       ...(mailchimp && { mailchimp }),
     });
     deps.formatSendReport(report).forEach((line) => (report.ok ? logger.log(line) : logger.error(line)));
+    return report;
+  };
+
+  const throwUnlessOk = (report) => {
     if (!report.ok) {
       throw new Error(`status ${report.status}${report.reason ? ` (${report.reason})` : ''}`);
     }
   };
+
+  const sendEmail = async (date) => throwUnlessOk(await runEmail(date));
 
   const publishEpisode = async (date) => {
     const content = await deps.getDailyContent(date);
@@ -107,7 +127,41 @@ const createScheduledTasks = (deps) => {
     return runSteps([[`email ${today}`, () => sendEmail(today)], ...castosSteps([today])]);
   };
 
-  return { evening, morning };
+  // The send_log keys runDailySend uses for a date's email (see its audienceFor).
+  const sendLogKeys = (date) =>
+    sendConfig.programs.flatMap((program) =>
+      sendConfig.channels.map((channel) => ({
+        date,
+        program,
+        channel,
+        mode,
+        audience: channel === 'email' && mailchimp ? mailchimp.audienceId : '',
+      }))
+    );
+
+  const settledDates = new Set();
+  const catchUp = async () => {
+    const date = catchUpDate(now(), schedulerConfig.eveningTime, schedulerConfig.timeZone);
+    if (settledDates.has(date)) {
+      return { ok: true, failures: [], date: null };
+    }
+    const rows = await Promise.all(sendLogKeys(date).map(async (key) => (await deps.findSendLog(key))[0]));
+    if (!rows.some(needsCatchUp)) {
+      return { ok: true, failures: [], date: null };
+    }
+
+    logger.log(`[scheduler] [${mode}] catch-up: email ${date} has not gone out; sending it now`);
+    let report;
+    const result = await runSteps([
+      [`catch-up email ${date}`, async () => throwUnlessOk((report = await runEmail(date)))],
+    ]);
+    if (report && SETTLED_STATUSES.includes(report.status)) {
+      settledDates.add(date);
+    }
+    return { ...result, date };
+  };
+
+  return { evening, morning, catchUp };
 };
 
 /**
@@ -155,6 +209,7 @@ const buildScheduledTasks = (env, schedulerConfig, logger) => {
     podcast: schedulerConfig.castosPodcast,
     logger,
     runDailySend: require('../dailySendService').runDailySend,
+    findSendLog: require('../../models/sendLogModel').selectSendLog,
     formatSendReport: require('../../../jobs/dailySend').formatReport,
     getDailyContent: require('../dailyContentService').getDailyContent,
     publishDailyEpisode: require('../castos/publishEpisodeService').publishDailyEpisode,
