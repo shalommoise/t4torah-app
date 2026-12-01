@@ -1,6 +1,7 @@
 // Pure helpers that turn a WhatsApp Cloud API webhook body into the messages
 // the Time4Tefilla intake cares about. Delivery statuses, Coexistence echoes
-// (field `smb_message_echoes`) and every other change are ignored.
+// (field `smb_message_echoes`, if the number is ever shared with the WhatsApp
+// Business app) and every other change are ignored.
 
 const AUDIO_EXTENSIONS = /\.(mp3|m4a|mp4|ogg|opus|aac|wav)$/i;
 

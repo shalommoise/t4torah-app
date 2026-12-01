@@ -3,14 +3,16 @@
 The rabbi posts each Time4Tefilla shiur (audio + title) in an admin-only
 WhatsApp group. The WhatsApp Cloud API can't read groups that a number joined
 in the WhatsApp Business app, so an admin **forwards** the audio and the title
-from their own WhatsApp to the Time4Torah business number. The webhook pairs
+from their own WhatsApp to a dedicated **bot number** on the Cloud API (a
+separate SIM, not the main Time4Torah number, which stays in the WhatsApp
+Business app untouched). The webhook pairs
 them and runs the existing Time4Tefilla pipeline (`src/services/tefilla`):
 MP3 conversion → Castos episode → Mailchimp campaign, the same as the
 `/admin/time4tefilla` upload page.
 
 ## Daily use
 
-1. In the group, forward the rabbi's audio to the **Time4Torah** chat.
+1. In the group, forward the rabbi's audio to the **bot number** chat.
 2. Forward his title message too, or type the title. Either order works, within
    `WHATSAPP_PAIR_WINDOW_MINUTES` (15 by default).
    - Or send the audio as a *document* with the title as its caption: one message.
@@ -57,21 +59,46 @@ Code: `src/routes/whatsappWebhookRouter.js`, `src/controllers/whatsappController
 mysql -u <user> -p <database> < db/migrations/004_whatsapp_inbox.sql
 ```
 
-### 2. Meta app and number (Coexistence)
+### 2. Meta account, app and bot number
 
-1. At developers.facebook.com, create an app (type **Business**) and add the
-   **WhatsApp** product, linked to Time4Torah's Meta Business portfolio.
-2. Connect the existing number with the **Coexistence** option ("connect an
-   existing WhatsApp Business app"), so the number keeps working in the
-   WhatsApp Business app (groups stay in the app). The app must be opened at
-   least every 13 days or the connection lapses.
-3. Note the **Phone number ID** (WhatsApp → API Setup): `WHATSAPP_PHONE_NUMBER_ID`.
-4. In Business Settings → System users, create a system user, give it the app
-   and the WhatsApp account with `whatsapp_business_messaging`, and generate a
-   **permanent token**: `WHATSAPP_ACCESS_TOKEN`. (The 24-hour token on the API
-   Setup page is for quick tests only.)
-5. App settings → Basic → **App secret**: `WHATSAPP_APP_SECRET`.
-6. Choose any long random `WHATSAPP_VERIFY_TOKEN` (`openssl rand -hex 32`).
+Needs a Facebook account (a bare one is fine; turn on two-factor auth) and a
+phone number that is **not** registered on WhatsApp and can receive an SMS or
+call (a pay-as-you-go SIM works). The main Time4Torah number is not used.
+
+1. **Business portfolio**: at business.facebook.com, use Time4Torah's existing
+   portfolio or create one.
+2. **Developer account**: at developers.facebook.com, Get Started, logged in
+   to Facebook; verify your phone and email.
+3. **App**: create an app with the WhatsApp use case ("Connect with customers
+   through WhatsApp"), linked to the portfolio.
+4. **Test first**: WhatsApp → API Setup gives a free test number and a 24-hour
+   token. Add your own phone as a recipient and send the `hello_world`
+   template to check the setup. Note the **WhatsApp Business Account ID**.
+5. **Bot number**: API Setup → Add phone number. Display name (e.g.
+   "Time4Torah Bot"; Meta reviews it), then verify the SIM by SMS or call.
+   Note its **Phone number ID**: `WHATSAPP_PHONE_NUMBER_ID`.
+6. **Register it** (API only; choose a 6-digit PIN and keep it):
+
+   ```
+   curl -X POST "https://graph.facebook.com/v23.0/<PHONE_NUMBER_ID>/register" \
+     -H "Authorization: Bearer <TOKEN>" -H "Content-Type: application/json" \
+     -d '{"messaging_product":"whatsapp","pin":"<6 digits>"}'
+   ```
+
+7. **Payment method**: WhatsApp Manager → add one. Replies are service
+   messages and the first 1,000 a month per number are free, so expect no
+   charges.
+8. **Permanent token**: Business Settings → Users → System users → add an
+   Admin system user; assign it the app and the WhatsApp account (full
+   control); generate a token with `whatsapp_business_messaging` and
+   `whatsapp_business_management`, expiry Never: `WHATSAPP_ACCESS_TOKEN`.
+9. **App secret**: App settings → Basic → App secret: `WHATSAPP_APP_SECRET`.
+10. **Go live**: add a privacy policy URL (a page on time4torah.org) in App
+    settings → Basic, then switch the app from Development to Live.
+11. Choose any long random `WHATSAPP_VERIFY_TOKEN` (`openssl rand -hex 32`).
+
+Business verification is not needed: its limits apply to messages the business
+starts, and the bot only replies to messages sent to it.
 
 ### 3. Webhook
 
@@ -82,6 +109,15 @@ mysql -u <user> -p <database> < db/migrations/004_whatsapp_inbox.sql
    `https://<host>/webhooks/whatsapp`, verify token = `WHATSAPP_VERIFY_TOKEN`.
    Meta calls `GET /webhooks/whatsapp`, which echoes the challenge.
 3. Subscribe to the **messages** field.
+4. Subscribe the app to the WhatsApp account, or real numbers may not send
+   webhooks:
+
+   ```
+   curl -X POST "https://graph.facebook.com/v23.0/<WABA_ID>/subscribed_apps" \
+     -H "Authorization: Bearer <TOKEN>"
+   ```
+
+5. From your personal WhatsApp, send `HELP` to the bot number: it should reply.
 
 ### 4. Environment
 

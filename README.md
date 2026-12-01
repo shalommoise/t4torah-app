@@ -84,7 +84,7 @@ Replaces the manual Time4Tefilla send (download the WhatsApp audio, convert it, 
 
 ### From WhatsApp
 
-Instead of the upload page, forward the rabbi's audio and title to the Time4Torah business number. The webhook at `/webhooks/whatsapp` pairs them, runs the same pipeline (mode `WHATSAPP_TEFILLA_MODE`, capped by `TEFILLA_SEND_MODE`) and replies with the outcome. Setup (Meta app, Coexistence, webhook, `WHATSAPP_*` variables, `db/migrations/004_whatsapp_inbox.sql`): [docs/WHATSAPP.md](docs/WHATSAPP.md).
+Instead of the upload page, forward the rabbi's audio and title to the Time4Torah bot number (a dedicated Cloud API number). The webhook at `/webhooks/whatsapp` pairs them, runs the same pipeline (mode `WHATSAPP_TEFILLA_MODE`, capped by `TEFILLA_SEND_MODE`) and replies with the outcome. Setup (Meta app, bot number, webhook, `WHATSAPP_*` variables, `db/migrations/004_whatsapp_inbox.sql`): [docs/WHATSAPP.md](docs/WHATSAPP.md).
 
 # bonus
 

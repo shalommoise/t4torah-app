@@ -1,7 +1,7 @@
 const { query } = require('../config/env');
 
 // The WhatsApp inbox (db/migrations/004_whatsapp_inbox.sql): audio and text
-// messages forwarded to the business number, waiting to be paired into a
+// messages forwarded to the bot number, waiting to be paired into a
 // Time4Tefilla shiur.
 
 /**
